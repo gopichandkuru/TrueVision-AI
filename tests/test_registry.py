@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
+from typing import Tuple
 
 from PIL import Image
 
 from src.data.registry import REGISTRY_COLUMNS, build_registry
 
 
-def _make_img(path: Path, color: tuple[int, int, int]) -> None:
+def _make_img(path: Path, color: Tuple[int, int, int]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (64, 64), color=color).save(path, format="PNG")
 
@@ -36,7 +37,6 @@ def test_build_registry_dedup_and_manifest(tmp_path: Path) -> None:
     df = build_registry(records=records, output_csv=out_csv, seed=42)
 
     assert list(df.columns) == REGISTRY_COLUMNS
-    # Exact duplicate img_a_dup should be deduplicated to 4 unique rows
     assert len(df) == 4
     meta = json.loads(out_csv.with_suffix(".manifest_hash.json").read_text())
     assert meta["total_rows"] == 4
