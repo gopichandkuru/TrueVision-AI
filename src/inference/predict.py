@@ -21,7 +21,10 @@ def load_model_from_checkpoint(
     pretrained_backbone: bool = False,
 ) -> tuple[TrueVisionClassifier, Dict[str, Any], torch.device]:
     target_device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    ckpt = torch.load(checkpoint_path, map_location=target_device)
+    try:
+        ckpt = torch.load(checkpoint_path, map_location=target_device, weights_only=True)
+    except Exception:
+        ckpt = torch.load(checkpoint_path, map_location=target_device, weights_only=False)
     cfg = ckpt.get("config", {}) if isinstance(ckpt, dict) else {}
 
     model = TrueVisionClassifier(
