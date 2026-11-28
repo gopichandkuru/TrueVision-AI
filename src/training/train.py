@@ -158,7 +158,7 @@ def train_model(
     optimizer, scheduler = build_optimizer_and_scheduler(model, cfg, total_steps=total_steps)
 
     use_amp = bool(cfg.get("mixed_precision", False)) and device.type == "cuda"
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     best_ckpt_path = output_dir / "best_model.pt"
@@ -176,7 +176,7 @@ def train_model(
             batch_x = batch_x.to(device, non_blocking=True)
             batch_y = batch_y.to(device, non_blocking=True)
 
-            with torch.cuda.amp.autocast(enabled=use_amp):
+            with torch.amp.autocast(device.type, enabled=use_amp):
                 logits = model(batch_x)
                 loss = criterion(logits, batch_y) / grad_accum_steps
 
