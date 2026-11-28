@@ -9,10 +9,10 @@ from src.evaluation.metrics import (
 
 def test_metrics_and_robustness_transforms() -> None:
     targets = [0, 0, 1, 1]
-    probs = [0.1, 0.6, 0.4, 0.9]
+    probs = [0.1, 0.6, 0.6, 0.9]
     m = compute_classification_metrics(targets, probs, threshold=0.5)
 
-    assert m["accuracy"] == 0.5
+    assert m["accuracy"] == 0.75
     assert m["fp"] == 1
     assert m["false_positive_rate_real"] == 0.5
     assert round(m["roc_auc"], 4) == 0.875
