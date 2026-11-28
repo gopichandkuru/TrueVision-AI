@@ -1,0 +1,18 @@
+seed: 42
+model_name: resnet50
+num_classes: 2
+class_names: [real, ai_generated]
+image_size: 224
+batch_size: 8
+grad_accum_steps: 2
+epochs: 10
+optimizer: AdamW
+learning_rate_head: 1.0e-3
+learning_rate_backbone: 1.0e-4
+weight_decay: 1.0e-4
+scheduler: cosine
+warmup_epochs: 1
+loss: cross_entropy
+mixed_precision: false
+early_stopping_patience: 3
+checkpoint_metric: val_f1
