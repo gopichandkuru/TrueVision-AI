@@ -11,3 +11,4 @@ data/processed/
 *.ckpt
 mlruns/
 .env
+runs/
