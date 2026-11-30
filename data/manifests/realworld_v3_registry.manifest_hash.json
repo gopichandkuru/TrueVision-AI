@@ -1,0 +1,10 @@
+{
+  "manifest_file": "data/manifests/realworld_v3_registry.csv",
+  "sha256": "95e1ee5caf02cd1447409f59869840c137bc165579284c67101d424e280f8243",
+  "total_rows": 530,
+  "split_counts": {
+    "train": 370,
+    "val": 80,
+    "test": 80
+  }
+}

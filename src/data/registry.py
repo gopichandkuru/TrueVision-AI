@@ -77,7 +77,8 @@ def build_registry(
 
         valid, resolution, fmt, phash_val = inspect_image(src_path)
         sha256_val = compute_sha256(src_path) if src_path.exists() else "missing"
-        group_key = item.get("group_key") or f"{item.get('generator_family', 'none')}_{phash_val[:8]}"
+        source_tag = item.get("generator_family") or item.get("real_source_or_camera") or "src"
+        group_key = item.get("group_key") or f"{label}_{source_tag}_{phash_val[:8]}"
 
         rows.append(
             {

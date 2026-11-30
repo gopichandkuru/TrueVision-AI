@@ -5,16 +5,17 @@ import json
 import math
 import random
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import torch
 import torch.nn as nn
 import yaml
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 
-from src.data.dataset import create_dataloader
+from src.data.dataset import LABEL_TO_INDEX, create_dataloader
+from src.evaluation.metrics import compute_classification_metrics
 from src.models.classifier import TrueVisionClassifier
+from src.preprocessing.transforms import build_eval_transforms, load_rgb_image
 
 
 def seed_everything(seed: int) -> None:
@@ -73,11 +74,12 @@ def evaluate_epoch(
     loader,
     criterion: nn.Module,
     device: torch.device,
-) -> Dict[str, float]:
+    threshold: float = 0.50,
+) -> Dict[str, Optional[float]]:
     model.eval()
     total_loss = 0.0
     total_samples = 0
-    all_preds = []
+    all_probs_ai = []
     all_targets = []
 
     for batch_x, batch_y, _ in loader:
@@ -90,22 +92,82 @@ def evaluate_epoch(
         total_loss += float(loss.item()) * bs
         total_samples += bs
 
-        preds = torch.argmax(logits, dim=-1).cpu().numpy()
-        all_preds.extend(preds.tolist())
+        probs_ai = torch.softmax(logits, dim=-1)[:, 1].detach().cpu().numpy()
+        all_probs_ai.extend(probs_ai.tolist())
         all_targets.extend(batch_y.cpu().numpy().tolist())
 
     avg_loss = total_loss / max(1, total_samples)
-    acc = float(accuracy_score(all_targets, all_preds)) if all_targets else 0.0
-    f1 = float(f1_score(all_targets, all_preds, pos_label=1, zero_division=0)) if all_targets else 0.0
-    prec = float(precision_score(all_targets, all_preds, pos_label=1, zero_division=0)) if all_targets else 0.0
-    rec = float(recall_score(all_targets, all_preds, pos_label=1, zero_division=0)) if all_targets else 0.0
+    cls_metrics = compute_classification_metrics(
+        targets=all_targets,
+        probs_ai=all_probs_ai,
+        threshold=threshold,
+    )
 
     return {
         "loss": avg_loss,
-        "accuracy": acc,
-        "val_f1": f1,
-        "precision_ai": prec,
-        "recall_ai": rec,
+        "accuracy": cls_metrics["accuracy"],
+        "val_f1": cls_metrics["f1_ai"],
+        "precision_ai": cls_metrics["precision_ai"],
+        "recall_ai": cls_metrics["recall_ai"],
+        "false_positive_rate_real": cls_metrics["false_positive_rate_real"],
+        "roc_auc": cls_metrics["roc_auc"],
+    }
+
+
+@torch.no_grad()
+def evaluate_split_with_checkpoint(
+    checkpoint_path: Path,
+    manifest_csv: Path,
+    split: str = "test",
+    threshold: float = 0.50,
+) -> Optional[Dict]:
+    import pandas as pd
+
+    df = pd.read_csv(manifest_csv)
+    sub = df[df["split"] == split].reset_index(drop=True)
+    if sub.empty:
+        return None
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    cfg = ckpt.get("config", {}) if isinstance(ckpt, dict) else {}
+    image_size = int(cfg.get("image_size", 224))
+    model_name = str(cfg.get("model_name", "resnet50"))
+    num_classes = int(cfg.get("num_classes", 2))
+
+    drop_rate = float(cfg.get("drop_rate", 0.3))
+    model = TrueVisionClassifier(
+        model_name=model_name,
+        num_classes=num_classes,
+        pretrained=False,
+        freeze_backbone=False,
+        drop_rate=drop_rate,
+    ).to(device)
+    raw_sd = ckpt["model_state_dict"] if isinstance(ckpt, dict) and "model_state_dict" in ckpt else ckpt
+    state_dict = {(k[7:] if k.startswith("module.") else k): v for k, v in raw_sd.items()}
+    model.load_state_dict(state_dict, strict=True)
+    model.eval()
+
+    tfm = build_eval_transforms(image_size=image_size)
+    targets = []
+    probs_ai = []
+    for _, row in sub.iterrows():
+        label_str = str(row["label"]).strip().lower()
+        if label_str not in LABEL_TO_INDEX:
+            continue
+        img = load_rgb_image(str(row["path_or_source_id"]))
+        tensor = tfm(img).unsqueeze(0).to(device)
+        p_ai = float(torch.softmax(model(tensor), dim=-1).squeeze(0)[1].item())
+        targets.append(LABEL_TO_INDEX[label_str])
+        probs_ai.append(p_ai)
+
+    if not targets:
+        return None
+
+    return {
+        "split": split,
+        "checkpoint_path": str(checkpoint_path),
+        "metrics": compute_classification_metrics(targets=targets, probs_ai=probs_ai, threshold=threshold),
     }
 
 
@@ -114,6 +176,7 @@ def train_model(
     manifest_csv: Path,
     output_dir: Path,
     pretrained: bool = True,
+    resume_from: Optional[Path] = None,
 ) -> Dict:
     seed = int(cfg.get("seed", 42))
     seed_everything(seed)
@@ -126,6 +189,7 @@ def train_model(
     patience = int(cfg.get("early_stopping_patience", 3))
     aug_mode = str(cfg.get("augmentation_mode", "none"))
     freeze_backbone = bool(cfg.get("freeze_backbone", False))
+    threshold = float(cfg.get("decision_threshold", 0.50))
 
     train_loader = create_dataloader(
         manifest_csv=manifest_csv,
@@ -145,28 +209,42 @@ def train_model(
         num_workers=0,
     )
 
+    drop_rate = float(cfg.get("drop_rate", 0.3))
+    label_smoothing = float(cfg.get("label_smoothing", 0.05))
     model = TrueVisionClassifier(
         model_name=str(cfg.get("model_name", "resnet50")),
         num_classes=int(cfg.get("num_classes", 2)),
         pretrained=pretrained,
         freeze_backbone=freeze_backbone,
+        drop_rate=drop_rate,
     ).to(device)
 
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
     steps_per_epoch = max(1, math.ceil(len(train_loader) / grad_accum_steps))
     total_steps = max(1, epochs * steps_per_epoch)
     optimizer, scheduler = build_optimizer_and_scheduler(model, cfg, total_steps=total_steps)
 
-    use_amp = bool(cfg.get("mixed_precision", False)) and device.type == "cuda"
+    use_amp = bool(cfg.get("mixed_precision", True)) and device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     best_ckpt_path = output_dir / "best_model.pt"
+    start_epoch = 1
     best_metric = -1.0
+    best_fpr_real: Optional[float] = None
     epochs_without_improvement = 0
     history = []
 
-    for epoch in range(1, epochs + 1):
+    if resume_from is not None and resume_from.exists():
+        res_ckpt = torch.load(resume_from, map_location=device, weights_only=False)
+        if isinstance(res_ckpt, dict) and "model_state_dict" in res_ckpt:
+            model.load_state_dict(res_ckpt["model_state_dict"])
+            start_epoch = int(res_ckpt.get("epoch", 0)) + 1
+            best_metric = float(res_ckpt.get("best_val_f1", -1.0))
+            best_fpr_real = res_ckpt.get("best_val_real_fpr")
+            print(f"Resumed weights from {resume_from} (previous epoch={res_ckpt.get('epoch')}, best_val_f1={best_metric})")
+
+    for epoch in range(start_epoch, epochs + 1):
         model.train()
         optimizer.zero_grad(set_to_none=True)
         running_loss = 0.0
@@ -186,14 +264,18 @@ def train_model(
 
             is_accum_boundary = ((step_idx + 1) % grad_accum_steps == 0) or ((step_idx + 1) == len(train_loader))
             if is_accum_boundary:
+                scale_before = scaler.get_scale() if use_amp else 1.0
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
-                scheduler.step()
+                if (not use_amp) or (scaler.get_scale() >= scale_before):
+                    scheduler.step()
 
         train_loss = running_loss / max(1, seen)
-        val_metrics = evaluate_epoch(model, val_loader, criterion, device)
-        score = val_metrics["val_f1"]
+        val_metrics = evaluate_epoch(model, val_loader, criterion, device, threshold=threshold)
+        score = float(val_metrics["val_f1"] or 0.0)
+        fpr_real = val_metrics["false_positive_rate_real"]
+        fpr_str = f"{fpr_real:.4f}" if fpr_real is not None else "N/A"
 
         record = {
             "epoch": epoch,
@@ -203,11 +285,13 @@ def train_model(
         history.append(record)
         print(
             f"Epoch {epoch}/{epochs} | train_loss={train_loss:.4f} | "
-            f"val_loss={val_metrics['loss']:.4f} | val_acc={val_metrics['accuracy']:.4f} | val_f1={score:.4f}"
+            f"val_loss={val_metrics['loss']:.4f} | val_acc={val_metrics['accuracy']:.4f} | "
+            f"val_f1={score:.4f} | real_fpr={fpr_str}"
         )
 
         if score >= best_metric:
             best_metric = score
+            best_fpr_real = fpr_real
             epochs_without_improvement = 0
             torch.save(
                 {
@@ -215,6 +299,7 @@ def train_model(
                     "config": cfg,
                     "epoch": epoch,
                     "best_val_f1": best_metric,
+                    "best_val_real_fpr": best_fpr_real,
                 },
                 best_ckpt_path,
             )
@@ -224,10 +309,21 @@ def train_model(
                 print(f"Early stopping triggered at epoch {epoch} (patience={patience}).")
                 break
 
+    test_eval = evaluate_split_with_checkpoint(
+        checkpoint_path=best_ckpt_path,
+        manifest_csv=manifest_csv,
+        split="test",
+        threshold=threshold,
+    )
+    if test_eval is not None:
+        (output_dir / "test_eval.json").write_text(json.dumps(test_eval, indent=2), encoding="utf-8")
+
     summary = {
         "best_val_f1": best_metric,
+        "best_val_real_fpr": best_fpr_real,
         "checkpoint_path": str(best_ckpt_path),
         "epochs_completed": len(history),
+        "test_eval": test_eval["metrics"] if test_eval else None,
         "history": history,
     }
     (output_dir / "training_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
@@ -235,11 +331,12 @@ def train_model(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train TrueVision-AI baseline classifier.")
+    parser = argparse.ArgumentParser(description="Train TrueVision-AI classifier.")
     parser.add_argument("--config", type=Path, default=Path("configs/resnet50_baseline.yaml"))
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("runs/resnet50_v0_1"))
     parser.add_argument("--no-pretrained", action="store_true")
+    parser.add_argument("--resume", type=Path, default=None, help="Optional checkpoint path to resume weights from")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -248,6 +345,7 @@ def main() -> None:
         manifest_csv=args.manifest,
         output_dir=args.output_dir,
         pretrained=not args.no_pretrained,
+        resume_from=args.resume,
     )
 
 

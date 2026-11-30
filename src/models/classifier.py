@@ -11,6 +11,7 @@ class TrueVisionClassifier(nn.Module):
         num_classes: int = 2,
         pretrained: bool = True,
         freeze_backbone: bool = False,
+        drop_rate: float = 0.3,
     ) -> None:
         super().__init__()
         self.model_name = model_name
@@ -19,6 +20,7 @@ class TrueVisionClassifier(nn.Module):
             model_name,
             pretrained=pretrained,
             num_classes=num_classes,
+            drop_rate=drop_rate,
         )
         if freeze_backbone:
             self.set_backbone_frozen(True)
