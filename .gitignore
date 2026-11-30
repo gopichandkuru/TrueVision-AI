@@ -12,3 +12,5 @@ data/processed/
 mlruns/
 .env
 runs/
+data/holdout_test/
+exports/

@@ -1,0 +1,10 @@
+{
+  "manifest_file": "data/manifests/raw_registry.csv",
+  "sha256": "ce343bf5b1c1c58cf0f6454be247ab6c9f57412e64f99938e2e01055da3ae0c6",
+  "total_rows": 30,
+  "split_counts": {
+    "train": 20,
+    "val": 5,
+    "test": 5
+  }
+}

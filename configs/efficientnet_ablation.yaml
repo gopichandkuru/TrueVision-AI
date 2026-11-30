@@ -5,7 +5,7 @@ class_names: [real, ai_generated]
 image_size: 224
 batch_size: 8
 grad_accum_steps: 2
-epochs: 10
+epochs: 15
 optimizer: AdamW
 learning_rate_head: 1.0e-3
 learning_rate_backbone: 1.0e-4
@@ -13,6 +13,7 @@ weight_decay: 1.0e-4
 scheduler: cosine
 warmup_epochs: 1
 loss: cross_entropy
-mixed_precision: false
-early_stopping_patience: 3
+mixed_precision: true
+early_stopping_patience: 4
+augmentation_mode: mild_crop_resize
 checkpoint_metric: val_f1
