@@ -14,4 +14,7 @@ mlruns/
 runs/
 data/holdout_test/
 exports/
-data/extracted_clean/
+data/curated/
+data/manifests_auto/
+data/realworld_v3/
+data/realworld_v4/
