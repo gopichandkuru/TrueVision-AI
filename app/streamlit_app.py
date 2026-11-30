@@ -41,8 +41,8 @@ except Exception as exc:
 SUPPORTED_EXTS = ["jpg", "jpeg", "png", "webp"]
 
 CHECKPOINT_PATHS: Dict[str, Path] = {
-    "efficientnet_b0_robust_v4": Path("runs/efficientnet_b0_robust_v4/best_model.pt"),
     "efficientnet_b0_robust_v3": Path("runs/efficientnet_b0_robust_v3/best_model.pt"),
+    "efficientnet_b0_robust_v4": Path("runs/efficientnet_b0_robust_v4/best_model.pt"),
     "efficientnet_b0_robust_v2": Path("runs/efficientnet_b0_robust_v2/best_model.pt"),
     "efficientnet_b0_robust_v1": Path("runs/efficientnet_b0_robust_v1/best_model.pt"),
     "efficientnet_b0_raw_v1": Path("runs/efficientnet_b0_raw_v1/best_model.pt"),
