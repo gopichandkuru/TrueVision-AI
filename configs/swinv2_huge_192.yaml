@@ -1,0 +1,23 @@
+model:
+  name: vit_huge_patch14_224
+  pretrained: true
+  freeze_backbone: true
+  num_classes: 2
+  img_size: 224
+labels:
+  real: 0
+  ai_generated: 1
+data:
+  train_manifest: data/manifests_auto/train.csv
+  val_manifest: data/manifests_auto/val.csv
+  batch_size: 1
+  grad_accum_steps: 2
+  num_workers: 0
+train:
+  epochs: 1
+  lr: 0.0005
+  weight_decay: 0.01
+  fp16: true
+  seed: 42
+  output_dir: runs/swinv2_huge_192
+  checkpoint_name: swinv2_huge_192_fp32.pt
