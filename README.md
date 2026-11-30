@@ -21,7 +21,10 @@ model-index:
     results:
       - task:
           type: image-classification
-          name: Image Classification (Real vs AI-Generated)
+          name: Image Classification
+        dataset:
+          type: realworld_v4
+          name: TrueVision Real vs AI-Generated Eval
         metrics:
           - type: recall
             name: Real (0) Recall
