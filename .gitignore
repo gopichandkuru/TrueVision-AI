@@ -14,3 +14,4 @@ mlruns/
 runs/
 data/holdout_test/
 exports/
+data/extracted_clean/
