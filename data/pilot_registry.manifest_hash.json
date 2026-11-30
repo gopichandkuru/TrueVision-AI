@@ -1,0 +1,10 @@
+{
+  "manifest_file": "data/pilot_registry.csv",
+  "sha256": "6906097efe69e124d5bbb92c7ea39bc2091833395034f6605b0dfe2983a03605",
+  "total_rows": 12,
+  "split_counts": {
+    "train": 8,
+    "val": 2,
+    "test": 2
+  }
+}
