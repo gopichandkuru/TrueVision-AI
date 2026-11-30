@@ -1,4 +1,5 @@
 ---
+pipeline_tag: image-classification
 library_name: pytorch
 tags:
   - vision
@@ -10,6 +11,24 @@ tags:
   - torchscript
   - ai-vs-real
 license: mit
+metrics:
+  - accuracy
+  - recall
+  - precision
+  - f1
+model-index:
+  - name: TrueVision-AI
+    results:
+      - task:
+          type: image-classification
+          name: Image Classification (Real vs AI-Generated)
+        metrics:
+          - type: recall
+            name: Real (0) Recall
+            value: 0.94
+          - type: recall
+            name: AI-Generated (1) Recall
+            value: 0.93
 ---
 
 # TrueVision-AI
