@@ -1,9 +1,26 @@
 import argparse
 from pathlib import Path
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageFilter
 import timm
 import torch
+import torch.nn as nn
 from torchvision import transforms
+
+
+def _signal_vec(im: Image.Image) -> np.ndarray:
+    gray = np.asarray(im.convert("L").resize((224, 224)), dtype=np.float32) / 255.0
+    edges = np.asarray(im.convert("L").resize((224, 224)).filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
+    gx = np.diff(gray, axis=1, prepend=gray[:, :1])
+    gy = np.diff(gray, axis=0, prepend=gray[:1, :])
+    grad_mag = np.sqrt(gx ** 2 + gy ** 2)
+    return np.array([
+        float(gray.std()),
+        float(edges.mean()),
+        float(edges.std()),
+        float(grad_mag.mean()),
+        float(grad_mag.std()),
+    ], dtype=np.float32)
 
 
 def main() -> None:
@@ -29,15 +46,39 @@ def main() -> None:
     ])
 
     with Image.open(Path(args.image)) as im:
-        x = tfm(im.convert("RGB")).unsqueeze(0)
+        rgb = im.convert("RGB")
+        x1 = tfm(rgb).unsqueeze(0)
+        x2 = tfm(rgb.transpose(Image.FLIP_LEFT_RIGHT)).unsqueeze(0)
+        sig = _signal_vec(rgb)
 
     with torch.no_grad():
-        probs = torch.softmax(model(x), dim=1)[0]
+        p1 = torch.softmax(model(x1), dim=1)[0].numpy()
+        p2 = torch.softmax(model(x2), dim=1)[0].numpy()
+        base_probs = 0.5 * (p1 + p2)
+
+        if "calibrator_state_dict" in ckpt:
+            cal = nn.Sequential(
+                nn.Linear(7, 16),
+                nn.SiLU(),
+                nn.Linear(16, 2),
+            )
+            cal.load_state_dict(ckpt["calibrator_state_dict"])
+            cal.eval()
+            feat = np.concatenate([base_probs, sig]).astype(np.float32)
+            mean_v = np.array(ckpt["calibrator_mean"], dtype=np.float32)
+            std_v = np.array(ckpt["calibrator_std"], dtype=np.float32)
+            norm_feat = torch.tensor((feat - mean_v) / np.clip(std_v, 1e-6, None), dtype=torch.float32).unsqueeze(0)
+            probs = torch.softmax(cal(norm_feat), dim=1)[0]
+        else:
+            probs = torch.tensor(base_probs)
+
         pred_idx = int(probs.argmax().item())
 
+    real_idx = label_map.get("real", 0)
+    ai_idx = label_map.get("ai_generated", 1)
     print(f"Image:      {args.image}")
     print(f"Prediction: {idx_to_label[pred_idx]} (class={pred_idx})")
-    print(f"Probs:      real={probs[label_map.get('real', 0)]:.4f}, ai_generated={probs[label_map.get('ai_generated', 1)]:.4f}")
+    print(f"Probs:      real={probs[real_idx]:.4f}, ai_generated={probs[ai_idx]:.4f}")
 
 
 if __name__ == "__main__":

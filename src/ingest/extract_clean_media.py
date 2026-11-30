@@ -1,104 +1,143 @@
+from __future__ import annotations
+
 import hashlib
-from io import BytesIO
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import List
 import zipfile
-from PIL import Image
+import xml.etree.ElementTree as ET
+
+from PIL import Image, ImageStat
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-WATERMARK_KEYWORDS = ("watermark", "shutterstock", "getty", "istock", "alamy", "dreamstime", "123rf", "depositphotos", "sample", "preview")
 
 
-def is_clean_image(img: Image.Image, source_name: str, min_side: int = 224) -> Tuple[bool, str]:
-    lower_name = source_name.lower()
-    if any(k in lower_name for k in WATERMARK_KEYWORDS):
-        return False, "watermark_filename"
-
-    info_text = " ".join(f"{k}:{v}" for k, v in (img.info or {}).items()).lower()
-    if any(k in info_text for k in WATERMARK_KEYWORDS):
-        return False, "watermark_metadata"
-
-    w, h = img.size
-    if w < min_side or h < min_side:
-        return False, f"too_small_{w}x{h}"
-
-    aspect = max(w / max(h, 1), h / max(w, 1))
-    if aspect > 3.5:
-        return False, f"extreme_aspect_{aspect:.2f}"
-
-    return True, "ok"
+def _is_clean_image(im: Image.Image, min_side: int) -> bool:
+    w, h = im.size
+    if max(w, h) < min_side or min(w, h) < max(64, min_side // 2):
+        return False
+    aspect = max(w, h) / max(min(w, h), 1)
+    if aspect > 4.5:
+        return False
+    stat = ImageStat.Stat(im.convert("RGB"))
+    # Filter near-solid/blank or pure flat watermarks
+    if max(stat.stddev) < 6.0:
+        return False
+    return True
 
 
-def save_clean_bytes(
-    raw_bytes: bytes,
-    source_name: str,
-    out_dir: Path,
-    seen_hashes: set,
-    min_side: int = 224,
-) -> Tuple[bool, str]:
-    digest = hashlib.sha256(raw_bytes).hexdigest()
+def _save_clean_pil(im: Image.Image, out_dir: Path, prefix: str, min_side: int, seen_hashes: set[str], saved: List[Path]) -> None:
+    rgb = im.convert("RGB")
+    if not _is_clean_image(rgb, min_side):
+        return
+    digest = hashlib.md5(rgb.resize((64, 64)).tobytes()).hexdigest()
     if digest in seen_hashes:
-        return False, "duplicate"
+        return
+    seen_hashes.add(digest)
+    out_name = f"{prefix}_{digest[:10]}.jpg"
+    out_path = out_dir / out_name
+    rgb.save(out_path, format="JPEG", quality=95)
+    saved.append(out_path)
+
+
+def _extract_from_pdf(pdf_path: Path, out_dir: Path, min_side: int, seen_hashes: set[str], saved: List[Path]) -> None:
+    extracted_any = False
 
     try:
-        with Image.open(BytesIO(raw_bytes)) as img:
-            ok, reason = is_clean_image(img, source_name, min_side=min_side)
-            if not ok:
-                return False, reason
-            rgb = img.convert("RGB")
-            out_path = out_dir / f"{digest[:16]}.jpg"
-            rgb.save(out_path, format="JPEG", quality=95)
-            seen_hashes.add(digest)
-            return True, str(out_path)
-    except Exception as exc:
-        return False, f"decode_error:{exc}"
+        import fitz  # PyMuPDF
+
+        doc = fitz.open(str(pdf_path))
+        for page_idx in range(len(doc)):
+            page = doc[page_idx]
+            for img_idx, img_info in enumerate(page.get_images(full=True)):
+                xref = img_info[0]
+                base = doc.extract_image(xref)
+                img_bytes = base.get("image")
+                if not img_bytes:
+                    continue
+                from io import BytesIO
+
+                try:
+                    with Image.open(BytesIO(img_bytes)) as im:
+                        before = len(saved)
+                        _save_clean_pil(im, out_dir, f"{pdf_path.stem}_p{page_idx+1}_{img_idx+1}", min_side, seen_hashes, saved)
+                        if len(saved) > before:
+                            extracted_any = True
+                except Exception:
+                    continue
+
+        # Fallback: if PDF has diagrams/pages without standalone image XObjects, render pages cleanly
+        if not extracted_any:
+            for page_idx in range(len(doc)):
+                page = doc[page_idx]
+                pix = page.get_pixmap(dpi=150)
+                from io import BytesIO
+
+                with Image.open(BytesIO(pix.tobytes("png"))) as im:
+                    _save_clean_pil(im, out_dir, f"{pdf_path.stem}_page{page_idx+1}", min_side, seen_hashes, saved)
+        doc.close()
+        return
+    except Exception:
+        pass
+
+    try:
+        from pypdf import PdfReader
+        from io import BytesIO
+
+        reader = PdfReader(str(pdf_path))
+        for page_idx, page in enumerate(reader.pages):
+            for img_idx, img_file in enumerate(getattr(page, "images", [])):
+                try:
+                    with Image.open(BytesIO(img_file.data)) as im:
+                        _save_clean_pil(im, out_dir, f"{pdf_path.stem}_p{page_idx+1}_{img_idx+1}", min_side, seen_hashes, saved)
+                except Exception:
+                    continue
+    except Exception:
+        pass
 
 
-def extract_from_file(input_path: Path, out_dir: Path, min_side: int = 224) -> Dict[str, List[str]]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    seen_hashes = {
-        hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in out_dir.glob("*.jpg")
-    }
-    report: Dict[str, List[str]] = {"saved": [], "skipped": []}
-    suffix = input_path.suffix.lower()
-
-    if suffix in IMAGE_EXTS:
-        ok, info = save_clean_bytes(input_path.read_bytes(), input_path.name, out_dir, seen_hashes, min_side)
-        (report["saved"] if ok else report["skipped"]).append(f"{input_path.name} -> {info}")
-
-    elif suffix == ".zip":
-        with zipfile.ZipFile(input_path, "r") as zf:
-            for member in zf.namelist():
-                if Path(member).suffix.lower() in IMAGE_EXTS and not member.endswith("/"):
-                    ok, info = save_clean_bytes(zf.read(member), member, out_dir, seen_hashes, min_side)
-                    (report["saved"] if ok else report["skipped"]).append(f"{member} -> {info}")
-
-    elif suffix == ".docx":
-        with zipfile.ZipFile(input_path, "r") as zf:
+def _extract_from_docx(docx_path: Path, out_dir: Path, min_side: int, seen_hashes: set[str], saved: List[Path]) -> None:
+    try:
+        with zipfile.ZipFile(docx_path, "r") as zf:
             for member in zf.namelist():
                 if member.startswith("word/media/") and Path(member).suffix.lower() in IMAGE_EXTS:
-                    ok, info = save_clean_bytes(zf.read(member), member, out_dir, seen_hashes, min_side)
-                    (report["saved"] if ok else report["skipped"]).append(f"{member} -> {info}")
+                    from io import BytesIO
 
-    elif suffix == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(str(input_path))
-        for page_idx, page in enumerate(reader.pages):
-            for img_idx, img_obj in enumerate(getattr(page, "images", [])):
-                name = f"{input_path.stem}_p{page_idx}_{img_idx}_{img_obj.name}"
-                ok, info = save_clean_bytes(img_obj.data, name, out_dir, seen_hashes, min_side)
-                (report["saved"] if ok else report["skipped"]).append(f"{name} -> {info}")
-
-    else:
-        report["skipped"].append(f"{input_path.name} -> unsupported_format")
-
-    return report
+                    with Image.open(BytesIO(zf.read(member))) as im:
+                        _save_clean_pil(im, out_dir, f"{docx_path.stem}_{Path(member).stem}", min_side, seen_hashes, saved)
+    except Exception:
+        pass
 
 
-def build_zip_bundle(source_dir: Path, zip_path: Path) -> Path:
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for img_file in sorted(source_dir.glob("*.jpg")):
-            zf.write(img_file, arcname=img_file.name)
-    return zip_path
+def extract_from_file(file_path: str | Path, out_dir: str | Path, min_side: int = 224) -> List[Path]:
+    src = Path(file_path)
+    dst = Path(out_dir)
+    dst.mkdir(parents=True, exist_ok=True)
+    saved: List[Path] = []
+    seen_hashes: set[str] = set()
+
+    if not src.exists():
+        return saved
+
+    ext = src.suffix.lower()
+    if ext == ".pdf":
+        _extract_from_pdf(src, dst, int(min_side), seen_hashes, saved)
+    elif ext == ".docx":
+        _extract_from_docx(src, dst, int(min_side), seen_hashes, saved)
+    elif ext == ".zip":
+        tmp_extract = dst / f"_zip_{src.stem}"
+        tmp_extract.mkdir(parents=True, exist_ok=True)
+        try:
+            with zipfile.ZipFile(src, "r") as zf:
+                zf.extractall(tmp_extract)
+            for child in sorted(tmp_extract.rglob("*")):
+                if child.is_file() and not child.name.startswith("._"):
+                    saved.extend(extract_from_file(child, dst, min_side=min_side))
+        finally:
+            import shutil
+
+            shutil.rmtree(tmp_extract, ignore_errors=True)
+    elif ext in IMAGE_EXTS:
+        with Image.open(src) as im:
+            _save_clean_pil(im, dst, src.stem, int(min_side), seen_hashes, saved)
+
+    return saved
