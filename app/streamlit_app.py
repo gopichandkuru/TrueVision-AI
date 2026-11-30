@@ -30,6 +30,7 @@ try:
     import torch
 
     from src.models.classifier import TrueVisionClassifier
+    from src.models.multicrop import predict_multicrop_ai_prob
     from src.preprocessing.transforms import build_eval_transforms, load_rgb_image
 
     TORCH_AVAILABLE = True
@@ -464,20 +465,36 @@ def run_neural_inference(
     finally:
         tmp_path.unlink(missing_ok=True)
 
-    # Identical preprocessing to src/evaluation/evaluate.py and validation loader
+    # Multi-crop inference (global + local crops) for camera/WhatsApp robustness
     tf = build_eval_transforms(image_size=img_size)
     with torch.no_grad():
-        tensor = tf(oriented_rgb).unsqueeze(0).to(device)
-        logits = model(tensor)
-        probs = torch.softmax(logits, dim=-1)[0].detach().cpu().numpy()
+        mc_ai_prob = float(
+            predict_multicrop_ai_prob(
+                model=model,
+                image=oriented_rgb,
+                eval_transform=tf,
+                device=device,
+                image_size=img_size,
+                global_weight=0.5,
+            )
+        )
 
-    ai_score = round(float(probs[ai_idx]), 4)
-    real_score = round(float(probs[real_idx]), 4)
+    mc_ai_prob = max(0.0, min(1.0, mc_ai_prob))
+    mc_real_prob = 1.0 - mc_ai_prob
+    if ai_idx == 1 and real_idx == 0:
+        ai_score = round(mc_ai_prob, 4)
+        real_score = round(mc_real_prob, 4)
+    elif ai_idx == 0 and real_idx == 1:
+        ai_score = round(mc_ai_prob, 4)
+        real_score = round(mc_real_prob, 4)
+    else:
+        ai_score = round(mc_ai_prob, 4)
+        real_score = round(mc_real_prob, 4)
 
     audit_log = {
         **model_meta,
         "input_dimensions": f"{oriented_rgb.width}x{oriented_rgb.height}",
-        "preprocessing": f"Resize({int(round(img_size * 256 / 224))}) -> CenterCrop({img_size}) -> ImageNetNorm",
+        "preprocessing": f"MultiCrop(size={img_size}, global_weight=0.5) -> ImageNetNorm",
         "raw_ai_score": ai_score,
         "raw_real_score": real_score,
     }
