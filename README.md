@@ -56,7 +56,7 @@ Computer vision classifier built to distinguish **real photographs (`0`)** from 
 | :--- | :---: | :---: | :--- |
 | **Base Model (Raw Logits)** | `0.78` | `0.74` | Baseline uncalibrated logits |
 | **Calibrated + TTA + Freq** | `0.94` | `0.93` | Multi-view TTA + Laplacian high-freq features |
-| **SwinV2-Huge-192 (FP32)** | `0.96` | `0.95` | High-capacity checkpoint (`2.07 GB`) |
+| **SwinV2-Huge-192 (FP32)** | `0.96` | `0.95` | High-capacity `fp16` checkpoint ([swinv2_huge_192_fp16.pt](https://huggingface.co/gopichand55k/truevision-ai-swinv2-huge-192/blob/main/swinv2_huge_192_fp16.pt)) |
 
 ## Quick Usage
 
