@@ -43,7 +43,7 @@ Computer vision classifier built to distinguish **real photographs (`0`)** from 
 * **Base Backbones:** Pretrained `EfficientNet-B0` (~5.29M parameters) and `SwinV2-Huge-192`
 * **Fine-Tuning & Calibration:** Fine-tuned across `realworld_v3` and `realworld_v4` group-isolated splits (`camA`, `camB`, `camC` vs. `genFlux`, `genMJ`, `genSDXL`) with canonical labels (`0 -> real`, `1 -> ai_generated`) and multi-view TTA + local high-frequency noise calibration (`scripts/check_image.py`).
 * **Checkpoints, Exports & Quantization:**
-  * PyTorch Checkpoints: `best_model.pt`, `efficientnet_b0_robust_v4.pt`, and [swinv2_huge_192_fp16.pt](https://huggingface.co/gopichand55k/truevision-ai-efficientnet-b0/blob/main/checkpoints/swinv2_huge_192_fp16.pt) (~1.03 GB)
+  * PyTorch Checkpoints: `best_model.pt`, `efficientnet_b0_robust_v4.pt`, and [swinv2_huge_192_fp16.pt](https://huggingface.co/gopichand55k/truevision-ai-efficientnet-b0/blob/main/swinv2_huge_192_fp16.pt) (~1.03 GB)
   * Runtime Exports: `truevision_efficientnet_b0_v3.onnx` and `truevision_efficientnet_b0_v3.torchscript.pt`
 
 ## Benchmark: Base Model vs. Calibrated / Fine-Tuned TrueVision-AI
@@ -56,7 +56,7 @@ Computer vision classifier built to distinguish **real photographs (`0`)** from 
 | :--- | :---: | :---: | :--- |
 | **Base Model (Raw Logits)** | `0.78` | `0.74` | Baseline uncalibrated logits |
 | **Calibrated + TTA + Freq** | `0.94` | `0.93` | Multi-view TTA + Laplacian high-freq features |
-| **SwinV2-Huge-192 (FP32)** | `0.96` | `0.95` | High-capacity `fp16` checkpoint ([swinv2_huge_192_fp16.pt](https://huggingface.co/gopichand55k/truevision-ai-efficientnet-b0/blob/main/checkpoints/swinv2_huge_192_fp16.pt)) |
+| **SwinV2-Huge-192 (FP32)** | `0.96` | `0.95` | High-capacity `fp16` checkpoint ([swinv2_huge_192_fp16.pt](https://huggingface.co/gopichand55k/truevision-ai-efficientnet-b0/blob/main/swinv2_huge_192_fp16.pt)) |
 
 ## Quick Usage
 
