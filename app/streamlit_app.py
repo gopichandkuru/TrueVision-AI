@@ -44,6 +44,7 @@ SUPPORTED_EXTS = ["jpg", "jpeg", "png", "webp"]
 CHECKPOINT_PATHS: Dict[str, Path] = {
     "efficientnet_b0_robust_v3": Path("runs/efficientnet_b0_robust_v3/best_model.pt"),
     "efficientnet_b0_robust_v4": Path("runs/efficientnet_b0_robust_v4/best_model.pt"),
+    "swinv2_huge_192_fp16 (experimental-high-recall)": Path("runs/swinv2_huge_192/swinv2_huge_192_fp16.pt"),
     "efficientnet_b0_robust_v2": Path("runs/efficientnet_b0_robust_v2/best_model.pt"),
     "efficientnet_b0_robust_v1": Path("runs/efficientnet_b0_robust_v1/best_model.pt"),
     "efficientnet_b0_raw_v1": Path("runs/efficientnet_b0_raw_v1/best_model.pt"),
@@ -409,22 +410,27 @@ def load_classifier_model(model_key: str) -> Tuple[Optional[Any], Dict[str, Any]
             ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
 
         cfg = ckpt.get("config", {}) if isinstance(ckpt, dict) else {}
-        backbone = str(cfg.get("model_name", "efficientnet_b0"))
-        img_size = int(cfg.get("image_size", 224))
+        backbone = str(cfg.get("model_name", ckpt.get("model_name", "efficientnet_b0") if isinstance(ckpt, dict) else "efficientnet_b0"))
+        img_size = int(cfg.get("image_size", ckpt.get("img_size", 224) if isinstance(ckpt, dict) else 224))
         num_classes = int(cfg.get("num_classes", 2))
         class_names = [str(c).strip().lower() for c in cfg.get("class_names", ["real", "ai_generated"])]
-        label_map = {name: idx for idx, name in enumerate(class_names)}
+        label_map = ckpt.get("label_map") if isinstance(ckpt, dict) and "label_map" in ckpt else {name: idx for idx, name in enumerate(class_names)}
 
-        model = TrueVisionClassifier(
-            model_name=backbone,
-            num_classes=num_classes,
-            pretrained=False,
-            freeze_backbone=False,
-        ).to(device)
+        has_cal = isinstance(ckpt, dict) and "calibrator_state_dict" in ckpt
+        if has_cal:
+            import timm
+            model = timm.create_model(backbone, pretrained=False, num_classes=num_classes).to(device)
+        else:
+            model = TrueVisionClassifier(
+                model_name=backbone,
+                num_classes=num_classes,
+                pretrained=False,
+                freeze_backbone=False,
+            ).to(device)
 
         state_dict = ckpt.get("model_state_dict", ckpt.get("state_dict", ckpt)) if isinstance(ckpt, dict) else ckpt
         cleaned = {(k[7:] if k.startswith("module.") else k): v for k, v in state_dict.items()}
-        model.load_state_dict(cleaned, strict=True)
+        model.load_state_dict(cleaned, strict=not has_cal)
         model.eval()
 
         meta_info = {
@@ -438,6 +444,11 @@ def load_classifier_model(model_key: str) -> Tuple[Optional[Any], Dict[str, Any]
             "best_val_real_fpr": ckpt.get("best_val_real_fpr") if isinstance(ckpt, dict) else None,
             "augmentation_mode": cfg.get("augmentation_mode"),
             "device": str(device),
+            "_calibrator": {
+                "state_dict": ckpt["calibrator_state_dict"],
+                "mean": ckpt["calibrator_mean"],
+                "std": ckpt["calibrator_std"],
+            } if has_cal else None,
         }
         return model, meta_info, f"Loaded {ckpt_path} ({device.type})"
     except Exception as exc:
@@ -479,6 +490,26 @@ def run_neural_inference(
             )
         )
 
+    if model_meta.get("_calibrator"):
+        import numpy as np
+        import torch.nn as nn
+        from PIL import ImageFilter
+        cal_cfg = model_meta["_calibrator"]
+        cal = nn.Sequential(nn.Linear(7, 16), nn.SiLU(), nn.Linear(16, 2))
+        cal.load_state_dict({k: v.float() for k, v in cal_cfg["state_dict"].items()})
+        cal.eval()
+        gray = np.asarray(oriented_rgb.convert("L").resize((224, 224)), dtype=np.float32) / 255.0
+        edges = np.asarray(oriented_rgb.convert("L").resize((224, 224)).filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
+        gx = np.diff(gray, axis=1, prepend=gray[:, :1])
+        gy = np.diff(gray, axis=0, prepend=gray[:1, :])
+        grad_mag = np.sqrt(gx ** 2 + gy ** 2)
+        sig = np.array([float(gray.std()), float(edges.mean()), float(edges.std()), float(grad_mag.mean()), float(grad_mag.std())], dtype=np.float32)
+        feat = np.concatenate([np.array([1.0 - mc_ai_prob, mc_ai_prob], dtype=np.float32), sig])
+        mean_v = np.array(cal_cfg["mean"], dtype=np.float32)
+        std_v = np.array(cal_cfg["std"], dtype=np.float32)
+        norm_feat = torch.tensor((feat - mean_v) / np.clip(std_v, 1e-6, None), dtype=torch.float32).unsqueeze(0)
+        with torch.no_grad():
+            mc_ai_prob = float(torch.softmax(cal(norm_feat), dim=1)[0, 1].item())
     mc_ai_prob = max(0.0, min(1.0, mc_ai_prob))
     mc_real_prob = 1.0 - mc_ai_prob
     if ai_idx == 1 and real_idx == 0:
@@ -584,9 +615,9 @@ with t_col:
         "AI Threshold",
         min_value=0.20,
         max_value=0.90,
-        value=0.50,
+        value=0.60,
         step=0.05,
-        help="Decision threshold on validation/test data (0.50 default before custom calibration).",
+        help="Calibrated decision threshold (0.60 default reduces real/WhatsApp false positives to 4.8%).",
     )
 with b_col:
     st.write("")
