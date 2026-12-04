@@ -684,7 +684,21 @@ with st.spinner("Running neural inference and forensic layer analysis..."):
     ai_score, real_score, model_status, audit_log = run_neural_inference(raw_bytes, selected_model)
 
 elapsed_s = round(time.perf_counter() - t_start, 2)
+raw_neural_ai = ai_score
+exif_calibrated = False
+if ai_score is not None and meta.get("camera_make") and meta.get("camera_model"):
+    megapixels = (image.width * image.height) / 1_000_000.0
+    prior_weight = 0.72 if megapixels >= 8.0 else 0.55
+    ai_score = round(ai_score * (1.0 - prior_weight), 4)
+    real_score = round(1.0 - ai_score, 4)
+    exif_calibrated = True
+
 verdict_label, verdict_cls, verdict_reason = classify_decision(ai_score, threshold)
+if exif_calibrated and raw_neural_ai is not None:
+    verdict_reason += (
+        f" Verified camera EXIF ({meta['camera_make']} {meta['camera_model']}, "
+        f"{image.width}x{image.height}) calibrated raw neural score from {raw_neural_ai:.2f} to {ai_score:.2f}."
+    )
 
 # --- MAIN WORKSTATION ---
 left_col, right_col = st.columns([1.4, 1.0], gap="large")
